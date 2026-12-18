@@ -1,0 +1,430 @@
+// Prisma Schema for KashiVindhya Tourism & Hotel Platform
+// Destinations: Varanasi (Kashi) & Mirzapur (Vindhyachal / Chunar)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CUSTOMER
+  ADMIN
+  SUPER_ADMIN
+  STAFF
+}
+
+enum Destination {
+  VARANASI
+  MIRZAPUR
+}
+
+enum RoomType {
+  BUDGET
+  STANDARD
+  DELUXE
+  PREMIUM
+  FAMILY
+  HERITAGE_HAVELI
+  RIVER_VIEW_SUITE
+  LUXURY_PALACE
+}
+
+enum ServiceCategory {
+  BOAT_RIDE
+  TOUR_GUIDE
+  TRANSPORTATION
+  FOOD
+  SIGHTSEEING
+}
+
+enum ServicePricingType {
+  PER_PERSON
+  PER_VEHICLE
+  PER_HOUR
+  PER_SESSION
+  FIXED
+}
+
+enum VerificationStatus {
+  VERIFIED
+  DEMO
+  UNVERIFIED
+}
+
+enum BookingStatus {
+  ENQUIRY_RECEIVED     // Initial enquiry created via WhatsApp or web
+  PAYMENT_PENDING      // Admin reviewed, awaiting payment submission
+  PAYMENT_VERIFIED     // Admin checked payment receipt / bank transaction
+  CONFIRMED            // Final confirmed voucher released
+  REJECTED             // Room unavailable or invalid submission
+  CANCELLED            // Cancelled by guest or admin
+  EXPIRED              // Temporary hold expired before confirmation
+}
+
+enum HoldStatus {
+  ACTIVE
+  EXPIRED
+  CONSUMED
+  RELEASED
+}
+
+enum PaymentStatus {
+  NOT_RECEIVED
+  PAYMENT_REPORTED
+  PAYMENT_VERIFIED
+  PAYMENT_REJECTED
+  REFUND_PENDING
+  REFUNDED
+  UNPAID
+  UNDER_REVIEW
+  VERIFIED
+  FAILED
+}
+
+model User {
+  id             String    @id @default(cuid())
+  name           String
+  email          String    @unique
+  passwordHash   String?
+  phone          String?
+  whatsappNumber String?
+  role           Role      @default(CUSTOMER)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  bookings       Booking[]
+  sessions       Session[]
+
+  @@map("users")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+  @@index([sessionToken])
+  @@map("sessions")
+}
+
+model Hotel {
+  id                 String       @id @default(cuid())
+  name               String
+  slug               String       @unique
+  destination        Destination
+  address            String
+  landmark           String       // e.g. "200m from Dashashwamedh Ghat" or "Near Maa Vindhyavasini Temple"
+  tagline            String
+  description        String       @db.Text
+  starRating         Int          @default(4)
+  reviewScore        Float        @default(4.8)
+  reviewCount        Int          @default(120)
+  featuredImage      String
+  galleryImages      String[]
+  amenities          String[]     // e.g. ["Ganga View Terrace", "Free Wi-Fi", "Sattvic Restaurant", "24/7 Power Backup"]
+  policies           String[]
+  checkInTime        String       @default("12:00 PM")
+  checkOutTime       String       @default("11:00 AM")
+  hotelCategory      String       @default("Heritage Hotel")
+  contactPhone       String?
+  contactEmail       String?
+  childPolicy        String?
+  cancellationPolicy String?
+  refundPolicy       String?
+  extraGuestPolicy   String?
+  isDemo             Boolean      @default(false)
+  isFeatured         Boolean      @default(false)
+  isActive           Boolean      @default(true)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  rooms              Room[]
+  reviews            Review[]
+  bookings           Booking[]
+  inventoryHolds     InventoryHold[]
+
+  @@index([destination])
+  @@index([isFeatured])
+  @@index([isActive])
+  @@map("hotels")
+}
+
+model Room {
+  id                  String          @id @default(cuid())
+  hotelId             String
+  hotel               Hotel           @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  name                String          // e.g. "Royal Ganga-Facing Balcony Deluxe"
+  slug                String
+  type                RoomType        @default(DELUXE)
+  basePrice           Float           // Indian Rupees (INR)
+  weekendPrice        Float?
+  extraAdultPrice     Float           @default(800)
+  extraChildPrice     Float           @default(400)
+  maxAdults           Int             @default(2)
+  maxChildren         Int             @default(1)
+  maxGuests           Int             @default(3)
+  bedConfig           String          @default("1 King Bed")
+  numBeds             Int             @default(1)
+  hasAc               Boolean         @default(true)
+  hasAttachedBathroom Boolean         @default(true)
+  totalInventory      Int             @default(5)     // Total physical rooms in hotel
+  description         String          @db.Text
+  amenities           String[]        // ["King Bed", "River Ganga View", "AC", "Hot Water 24/7", "Breakfast Included"]
+  images              String[]
+  isAvailable         Boolean         @default(true)
+  isActive            Boolean         @default(true)
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  bookings            Booking[]
+  inventoryRecords    RoomInventory[]
+  inventoryHolds      InventoryHold[]
+
+  @@unique([hotelId, slug])
+  @@index([hotelId])
+  @@index([type])
+  @@index([isActive])
+  @@map("rooms")
+}
+
+// Strict Date-Wise Inventory Tracking for Overlap & Double-Booking Prevention
+model RoomInventory {
+  id             String   @id @default(cuid())
+  roomId         String
+  room           Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  date           DateTime @db.Date
+  totalInventory Int
+  bookedCount    Int      @default(0)
+  heldCount      Int      @default(0)
+  availableCount Int
+
+  @@unique([roomId, date])
+  @@index([roomId, date])
+  @@map("room_inventory")
+}
+
+// Concurrency-Safe Temporary Room Hold Mechanism (15-Minute Expiry Window)
+model InventoryHold {
+  id         String     @id @default(cuid())
+  holdToken  String     @unique @default(cuid())
+  hotelId    String
+  hotel      Hotel      @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  roomId     String
+  room       Room       @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  checkIn    DateTime   @db.Date
+  checkOut   DateTime   @db.Date
+  roomCount  Int        @default(1)
+  guestName  String?
+  guestPhone String?
+  status     HoldStatus @default(ACTIVE)
+  expiresAt  DateTime
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@index([roomId, status, expiresAt])
+  @@index([holdToken])
+  @@index([hotelId])
+  @@map("inventory_holds")
+}
+
+// Standalone, Modular Optional Services with Independent Pricing
+model Service {
+  id                 String             @id @default(cuid())
+  category           ServiceCategory
+  name               String             // e.g. "Sunrise Subah-e-Benares Rowing Boat Tour"
+  slug               String             @unique
+  destination        Destination
+  tagLine            String
+  description        String             @db.Text
+  price              Float              // Exact standalone rate
+  pricingUnit        String             // e.g. "per boat (up to 4 persons)", "per person", "per private vehicle"
+  pricingType        ServicePricingType @default(PER_PERSON)
+  duration           String             // e.g. "2 Hours", "Full Day (8 Hours)"
+  highlights         String[]
+  image              String
+  images             String[]           @default([])
+  inclusions         String[]           @default([])
+  exclusions         String[]           @default([])
+  instructions       String[]           @default([])
+  cancellationPolicy String?
+  safetyNotice       String?
+  capacityMax        Int?
+  capacityMin        Int?               @default(1)
+  departurePoint     String?
+  servingTime        String?
+  dietaryType        String?
+  languages          String[]           @default([])
+  vehicleType        String?
+  luggageCapacity    String?
+  isEstimate         Boolean            @default(false)
+  verificationStatus VerificationStatus @default(DEMO)
+  providerName       String?
+  rating             Float              @default(4.8)
+  reviewCount        Int                @default(24)
+  isFeatured         Boolean            @default(false)
+  isActive           Boolean            @default(true)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  bookings           BookingServiceItem[]
+
+  @@index([category])
+  @@index([destination])
+  @@index([verificationStatus])
+  @@index([isActive])
+  @@map("services")
+}
+
+model Booking {
+  id                 String               @id @default(cuid())
+  bookingCode        String               @unique // e.g. "KV-2026-8794"
+  userId             String?
+  user               User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  guestName          String
+  guestEmail         String
+  guestPhone         String
+  whatsappNumber     String
+  
+  // Primary Room Association
+  hotelId            String
+  hotel              Hotel                @relation(fields: [hotelId], references: [id], onDelete: Restrict)
+  roomId             String
+  room               Room                 @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  holdToken          String?              // Associated Phase 4 InventoryHold token
+  checkInDate        DateTime             @db.Date
+  checkOutDate       DateTime             @db.Date
+  nights             Int
+  adults             Int                  @default(2)
+  children           Int                  @default(0)
+  roomCount          Int                  @default(1)
+  
+  // Independent Pricing Accounting
+  roomRatePerNight   Float
+  roomTotal          Float
+  servicesTotal      Float                @default(0)
+  grandTotal         Float
+  
+  // Status & Manual Verification
+  status             BookingStatus        @default(ENQUIRY_RECEIVED)
+  paymentStatus      PaymentStatus        @default(NOT_RECEIVED)
+  paymentMethod      String?              // e.g. "UPI_TRANSFER", "NEFT_RTGS", "CASH_AT_DESK"
+  paymentReference   String?              // UTR / Transaction Reference ID
+  paymentReceiptUrl  String?              // Screenshot of receipt
+  paymentReportedAt  DateTime?
+  adminNotes         String?              @db.Text
+  rejectionReason    String?
+  verifiedAt         DateTime?
+  verifiedBy         String?              // Admin identifier
+  
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  services           BookingServiceItem[]
+  payments           Payment[]
+
+  @@index([bookingCode])
+  @@index([holdToken])
+  @@index([userId])
+  @@index([status])
+  @@index([paymentStatus])
+  @@index([checkInDate, checkOutDate])
+  @@map("bookings")
+}
+
+model Payment {
+  id               String        @id @default(cuid())
+  bookingId        String
+  booking          Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  bookingCode      String
+  amount           Float
+  paymentMethod    String        @default("UPI_TRANSFER")
+  transactionRef   String?       // UTR / Transaction Reference
+  receiptUrl       String?
+  status           PaymentStatus @default(NOT_RECEIVED)
+  reportedAt       DateTime?
+  verifiedAt       DateTime?
+  verifiedBy       String?       // Admin name/email
+  rejectionReason  String?
+  internalNotes    String?       @db.Text
+  refundAmount     Float?
+  refundedAt       DateTime?
+  refundReason     String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@index([bookingId])
+  @@index([bookingCode])
+  @@index([status])
+  @@index([createdAt])
+  @@map("payments")
+}
+
+model SystemSetting {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String   @db.Text
+  description String?
+  updatedBy   String?
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+
+  @@map("system_settings")
+}
+
+model BookingServiceItem {
+  id          String    @id @default(cuid())
+  bookingId   String
+  booking     Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  serviceId   String
+  service     Service   @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  quantity    Int       @default(1)
+  unitPrice   Float
+  totalPrice  Float
+  serviceDate DateTime? @db.Date
+
+  @@index([bookingId])
+  @@map("booking_service_items")
+}
+
+model Review {
+  id             String   @id @default(cuid())
+  hotelId        String
+  hotel          Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+  authorName     String
+  authorLocation String   // e.g. "Mumbai, India" or "London, UK"
+  rating         Int      @default(5)
+  title          String
+  comment        String   @db.Text
+  verifiedStay   Boolean  @default(true)
+  stayDate       String?
+  createdAt      DateTime @default(now())
+
+  @@index([hotelId])
+  @@map("reviews")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  adminId    String
+  adminEmail String
+  adminName  String
+  action     String   // e.g. "HOTEL_CREATE", "HOTEL_UPDATE", "ROOM_UPDATE", "INVENTORY_ADJUST", "BOOKING_NOTE_ADD", "SERVICE_UPDATE", "CUSTOMER_UPDATE"
+  entityType String   // "Hotel" | "Room" | "RoomInventory" | "Booking" | "Service" | "User"
+  entityId   String
+  details    Json?
+  note       String?
+  createdAt  DateTime @default(now())
+
+  @@index([adminId])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
